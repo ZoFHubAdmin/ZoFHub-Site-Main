@@ -3091,7 +3091,11 @@ app.post('/api/recommendations', async (req, res) => {
   const extra       = recTaxonomy.cleanText(b.extra, 280);
 
   if (!title)               return res.status(400).json({ ok: false, error: 'A title is required.' });
-  if (!recHostOk(embed_url)) return res.status(400).json({ ok: false, error: 'Embed link must be an https URL from a supported game host (GameDistribution, OnlineGames.io, GameMonetize, HTMLGames, or a y8.com/embed/ link).' });
+  // The hosts named here must be the hosts REC_TRUSTED_HOSTS actually accepts.
+  // This message used to offer OnlineGames.io and HTMLGames, which were dropped
+  // from the list for black-screening — so it told the submitter to go and
+  // fetch a link that would be refused for the same reason a second time.
+  if (!recHostOk(embed_url)) return res.status(400).json({ ok: false, error: 'Embed link must be an https URL from a supported game host (GameDistribution, GameMonetize, or a y8.com/embed/ link).' });
   if (isTrademarkTitle(title)) return res.status(400).json({ ok: false, error: 'That game appears to use a trademarked name we can’t host.' });
 
   // URL SAFETY — recHostOk() checks the host is a known portal, which is an

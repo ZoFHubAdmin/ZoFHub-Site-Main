@@ -187,3 +187,75 @@ describe('one taxonomy, both sides — the drift this file exists to prevent', (
     assert.match(js, /for \(const g of GENRES\)/, 'the grid must be built from GENRES');
   });
 });
+
+// ---------------------------------------------------------------------------
+// The same drift, one field over: the EMBED HOST hint.
+//
+// REC_TRUSTED_HOSTS in server.js is the real allow-list. The submit form and
+// the rejection message both recite it in prose, and prose does not get
+// recompiled — onlinegames.io and htmlgames.com were removed from the list for
+// black-screening and stayed in both sentences for months, so the form asked
+// submitters for links the server refused, and the refusal then named those
+// same hosts again as the fix. These tests make the recitation answerable to
+// the list.
+// ---------------------------------------------------------------------------
+const SERVER = read('server.js');
+const HINT = read('public/community.html').match(/<p class="modal-sub">([\s\S]*?)<\/p>/)[1];
+const REJECTION = SERVER.match(/error: 'Embed link must be[^']*'/)[0];
+
+const TRUSTED = (() => {
+  const block = SERVER.match(/const REC_TRUSTED_HOSTS = \[([\s\S]*?)\];/);
+  assert.ok(block, 'REC_TRUSTED_HOSTS not found — this test needs updating, not the server');
+  return [...block[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+})();
+
+// Every portal whose brand name could plausibly appear in the copy, and the
+// host it would have to be served from for that name to be honest.
+const PORTAL_HOST = {
+  'GameDistribution': 'gamedistribution.com',
+  'GameMonetize': 'gamemonetize.com',
+  'OnlineGames.io': 'onlinegames.io',
+  'HTMLGames': 'htmlgames.com',
+  'Poki': 'poki.com',
+  'CrazyGames': 'crazygames.com',
+  'y8.com': 'y8.com',
+};
+// The name each allow-listed host should be advertised under.
+const HOST_NAME = {
+  'gamedistribution.com': 'GameDistribution',
+  'gamemonetize.com': 'GameMonetize',
+  'gamemonetize.co': 'GameMonetize',
+  'y8.com': 'y8.com',
+};
+
+describe('the embed-host hint matches the hosts the server accepts', () => {
+  test('the allow-list parses', () => {
+    assert.ok(TRUSTED.length >= 3, `only parsed ${TRUSTED.length} trusted hosts`);
+    for (const h of TRUSTED) assert.match(h, /^[a-z0-9.-]+\.[a-z]{2,}$/, `bad host: ${h}`);
+  });
+
+  for (const [where, copy] of [['the submit form', () => HINT], ['the rejection message', () => REJECTION]]) {
+    test(`${where} never advertises a host that is no longer accepted`, () => {
+      for (const [name, host] of Object.entries(PORTAL_HOST)) {
+        if (!copy().includes(name)) continue;
+        assert.ok(TRUSTED.includes(host),
+          `${where} offers ${name}, but ${host} is not in REC_TRUSTED_HOSTS — ` +
+          'a submitter following that sentence gets their link refused');
+      }
+    });
+  }
+
+  test('the submit form names every host that IS accepted', () => {
+    for (const host of TRUSTED) {
+      const name = HOST_NAME[host];
+      assert.ok(name, `${host} was added to REC_TRUSTED_HOSTS — name it in the form hint and in HOST_NAME here`);
+      assert.ok(HINT.includes(name), `${host} is accepted but the form never mentions ${name}`);
+    }
+  });
+
+  test('y8 is advertised with the /embed/ path its validator insists on', () => {
+    if (!TRUSTED.includes('y8.com')) return;
+    assert.match(HINT, /y8\.com\/embed\//, 'a bare y8.com link is rejected by recHostOk');
+    assert.match(REJECTION, /y8\.com\/embed\//);
+  });
+});

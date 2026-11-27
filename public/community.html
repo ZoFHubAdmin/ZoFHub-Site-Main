@@ -76,7 +76,12 @@
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="recModalTitle">
       <button class="modal-close" id="recClose" aria-label="Close">×</button>
       <h3 id="recModalTitle">Recommend a game</h3>
-      <p class="modal-sub">Paste an embed link from a supported host: GameDistribution, OnlineGames.io, GameMonetize, HTMLGames, or a <code>y8.com/embed/…</code> link.</p>
+      <!-- These names must match REC_TRUSTED_HOSTS in server.js. OnlineGames.io
+           and HTMLGames were removed from that list after being proven to
+           black-screen, but stayed in this sentence — so the form was asking
+           for links the server then refused. Kept honest by the host-hint
+           tests in test/recommendation-taxonomy.test.mjs. -->
+      <p class="modal-sub">Paste an embed link from a supported host: GameDistribution, GameMonetize, or a <code>y8.com/embed/…</code> link.</p>
       <form id="recForm" class="modal-form">
         <label>Game name <input name="title" maxlength="120" required placeholder="e.g. Slope" /></label>
         <label>Embed link <input name="embed_url" type="url" required placeholder="https://y8.com/embed/slope" /></label>
