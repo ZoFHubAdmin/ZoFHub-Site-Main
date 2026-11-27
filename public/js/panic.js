@@ -5,11 +5,11 @@
 // Ctrl+`) instantly runs the chosen action anywhere on the site.
 //
 // Three actions (cfg.mode):
-//   - cloak    : re-host the whole site inside a fresh about:blank tab and send
-//                THIS tab to a safe page (the classic filter-evasion trick).
-//                Falls back to redirect if pop-ups are blocked.
+//   - cloak    : open the chosen safe page in a NEW tab and cover ZoFHub in
+//                this one. Falls back to redirect if pop-ups are blocked.
 //   - redirect : location.replace(url) — the traditional "bail to another page".
-//   - overlay  : drop an iframe of the safe page on top of ZoFHub (URL stays).
+//   - screen   : cover ZoFHub with a locally-rendered document page, leaving the
+//                URL alone. ('overlay' is the retired name for this mode.)
 //
 // Settings persist in localStorage via store.panic (storage.js).
 // ---------------------------------------------------------------------------
@@ -20,15 +20,57 @@ import { $, el, toast, trapFocus } from './utils.js';
 // Preset cloak/escape destinations. Google is first, so it is the default
 // selection and the out-of-the-box destination.
 const PRESETS = [
-  { value: 'https://www.google.com',               label: 'Google',          title: 'Google',   icon: 'https://www.google.com/favicon.ico' },
-  { value: 'https://classroom.google.com/h', label: 'Google Classroom', title: 'Classes', icon: 'https://www.gstatic.com/classroom/favicon.png' },
-  { value: 'https://docs.google.com/document/u/0/', label: 'Google Docs',     title: 'Docs',     icon: 'https://ssl.gstatic.com/docs/documents/images/kix-favicon-2023q4.ico' },
-  { value: 'https://drive.google.com',             label: 'Google Drive',    title: 'Drive',    icon: 'https://ssl.gstatic.com/images/branding/product/1x/drive_2020q4_32dp.png' },
-  { value: 'https://www.khanacademy.org',          label: 'Khan Academy',    title: 'Khan Academy', icon: 'https://cdn.kastatic.org/images/favicon.ico' },
-  { value: 'https://en.wikipedia.org/wiki/Main_Page', label: 'Wikipedia',    title: 'Wikipedia, the free encyclopedia', icon: 'https://en.wikipedia.org/static/favicon/wikipedia.ico' },
-  { value: 'https://outlook.office.com',           label: 'Outlook',         title: 'Outlook',  icon: 'https://res.cdn.office.net/owa/prem/16.5102.0.4070300/resources/favicon.ico' },
-  { value: 'https://www.google.com/search?q=homework+help', label: 'Google Search', title: 'homework help - Google Search', icon: 'https://www.google.com/favicon.ico' },
+  { value: 'https://www.google.com',                        label: 'Google' },
+  { value: 'https://classroom.google.com/h',                label: 'Google Classroom' },
+  { value: 'https://docs.google.com/document/u/0/',         label: 'Google Docs' },
+  { value: 'https://drive.google.com',                      label: 'Google Drive' },
+  { value: 'https://www.khanacademy.org',                   label: 'Khan Academy' },
+  { value: 'https://en.wikipedia.org/wiki/Main_Page',       label: 'Wikipedia' },
+  { value: 'https://outlook.office.com',                    label: 'Outlook' },
+  { value: 'https://www.google.com/search?q=homework+help', label: 'Google Search' },
 ];
+
+// The identity the cover screen presents: ONE source of truth for the name on
+// the document, the tab title and the favicon, so the tab strip and the screen
+// can never contradict each other. These used to be taken from the chosen SAFE
+// DESTINATION, which is how a word processor ended up with "Google" written
+// where its filename goes, and how a document cover ended up sitting in a tab
+// badged with a search engine's favicon.
+//
+// The icon is drawn inline. A remote favicon is a network request that can be
+// slow, blocked or a cache miss, and a cover that paints instantly and THEN
+// swaps in a broken icon draws exactly the attention it exists to avoid.
+const COVER = {
+  docName: 'Reading response — Chapter 4',
+  icon: 'data:image/svg+xml,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">' +
+    '<rect width="24" height="24" rx="4" fill="#1a73e8"/>' +
+    '<g fill="#fff"><rect x="7" y="7.1" width="10" height="1.8" rx=".9"/>' +
+    '<rect x="7" y="11.1" width="10" height="1.8" rx=".9"/>' +
+    '<rect x="7" y="15.1" width="6" height="1.8" rx=".9"/></g></svg>'),
+};
+
+// Inline icons for the cover's chrome, written out here so the cover has no
+// sprite, no font and no requests to wait on.
+const pqSvg = (d, w = 18) =>
+  '<svg viewBox="0 0 24 24" width="' + w + '" height="' + w + '" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + d + '</svg>';
+const ICON = {
+  doc:    '<path d="M8 8h8M8 12h8M8 16h5"/>',
+  undo:   '<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-1"/>',
+  redo:   '<path d="m15 14 5-5-5-5"/><path d="M20 9H9a5 5 0 0 0 0 10h1"/>',
+  print:  '<path d="M6 9V3h12v6"/><path d="M6 18H4v-6h16v6h-2"/><path d="M8 13h8v8H8z"/>',
+  spell:  '<path d="m3 17 4.5-11L12 17"/><path d="M4.8 13.5h5.4"/><path d="m14 13 2.5 2.5L21 11"/>',
+  align:  '<path d="M4 7h16M4 12h10M4 17h16"/>',
+  list:   '<path d="M8 7h12M8 12h12M8 17h12"/><circle cx="4" cy="7" r="1.1" fill="currentColor"/>'
+        + '<circle cx="4" cy="12" r="1.1" fill="currentColor"/><circle cx="4" cy="17" r="1.1" fill="currentColor"/>',
+  caret:  '<path d="m6 9 6 6 6-6"/>',
+  star:   '<path d="m12 4 2.5 5.2 5.5.8-4 3.9.9 5.6-4.9-2.7-4.9 2.7.9-5.6-4-3.9 5.5-.8z"/>',
+  folder: '<path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4l2 2h7A1.5 1.5 0 0 1 19 9.5v7A1.5 1.5 0 0 1 17.5 18h-13A1.5 1.5 0 0 1 3 16.5z"/>',
+  cloud:  '<path d="M7 18h10a3.5 3.5 0 0 0 .3-7 5 5 0 0 0-9.6-1.2A3.9 3.9 0 0 0 7 18z"/>',
+  lock:   '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8.5 11V8a3.5 3.5 0 0 1 7 0v3"/>',
+  person: '<circle cx="12" cy="8.5" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/>',
+};
 
 let panelEl, overlayEl, recording = false;
 
@@ -113,34 +155,102 @@ function injectStyles() {
     color:#241a00;background:linear-gradient(135deg,#ffd426,#ffb800);margin-bottom:4px}
   .panic-now:hover{filter:brightness(1.05)}
   .panic-mini{font-size:11px;color:#7f96c2;margin:8px 0 0;line-height:1.45}
-  /* The cover screen. Rendered LOCALLY and never from a remote URL: the old
-     build dropped an <iframe> of Google Classroom/Docs/Drive on top of the page,
-     and every one of those sends X-Frame-Options, so the "cover" was a blank
-     box that announced something was being hidden. A local screen also paints
+  /* ── The cover screen ─────────────────────────────────────────────────────
+     Rendered LOCALLY and never from a remote URL: the old build dropped an
+     <iframe> of Google Classroom/Docs/Drive on top of the page, and every one
+     of those sends X-Frame-Options, so the "cover" was a blank box that
+     announced something was being hidden. A local screen also paints
      instantly, works offline, and cannot break when somebody else changes a
-     header. Deliberately unbranded — it imitates no real company's product. */
-  .panic-overlay{position:fixed;inset:0;z-index:2147483600;background:#ffffff;
-    display:flex;flex-direction:column;font-family:ui-sans-serif,system-ui,"Segoe UI",Arial,sans-serif;color:#202124}
+     header.
+
+     What it renders is the chrome of an ordinary word processor — generic by
+     design, carrying no real company's logo, wordmark or product name. The
+     realism comes from the things an onlooker takes in without meaning to:
+     real prose instead of grey skeleton bars, a toolbar whose controls are
+     legible rather than five words in a strip, a page the proportions of a
+     sheet of paper, and a caret blinking where the writer stopped typing.
+
+     Every colour and font is written out in full instead of using a site
+     token, so the cover cannot inherit ZoFHub's dark palette or display font
+     and end up as a white page with purple headings. */
+  .panic-overlay{position:fixed;inset:0;z-index:2147483600;background:#fff;overflow:hidden;
+    display:flex;flex-direction:column;text-align:left;letter-spacing:normal;
+    font:400 14px/normal "Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif;color:#1f1f1f}
   .panic-overlay[hidden]{display:none}
-  .pq-bar{display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid #e3e3e3;background:#fff}
-  .pq-doc{font-size:15px;color:#202124}
-  .pq-tools{display:flex;gap:14px;padding:7px 16px;border-bottom:1px solid #e8eaed;background:#f8f9fa;
-    font-size:12.5px;color:#5f6368}
-  .pq-page{flex:1;overflow:auto;background:#f1f3f4;padding:26px 16px}
-  .pq-sheet{max-width:760px;margin:0 auto;background:#fff;border:1px solid #e0e0e0;border-radius:2px;
-    min-height:70vh;padding:64px 72px;box-shadow:0 1px 3px rgba(60,64,67,.16)}
-  .pq-sheet h1{font-size:21px;font-weight:600;margin:0 0 18px;color:#202124}
-  .pq-sheet p{font-size:14.5px;line-height:1.9;color:#3c4043;margin:0 0 14px}
-  .pq-line{height:12px;border-radius:3px;background:#eceff1;margin:0 0 14px}
-  /* The way back. Small and quiet, but always visible, always focusable, and
-     never underneath anything — an emergency screen that traps the user is a
-     bug, not a safety feature. */
-  .pq-back{margin-left:auto;display:inline-flex;align-items:center;gap:6px;
-    padding:6px 12px;border-radius:999px;border:1px solid #dadce0;background:#fff;color:#5f6368;
-    font:600 12px inherit;cursor:pointer}
-  .pq-back:hover{background:#f1f3f4;color:#202124}
-  .pq-back:focus-visible{outline:2px solid #1a73e8;outline-offset:2px}
-  @media (max-width:560px){.pq-sheet{padding:32px 24px}.pq-page{padding:14px 10px}}
+  .panic-overlay *{box-sizing:border-box}
+  /* App bar: document icon, filename, menus, and the way back. */
+  .pq-app{flex:none;display:flex;align-items:flex-start;gap:11px;padding:9px 15px 0;background:#fff}
+  .pq-ic{flex:none;display:grid;place-items:center;width:32px;height:32px;margin-top:2px;
+    border-radius:5px;background:#1a73e8;color:#fff}
+  .pq-id{flex:1;min-width:0}
+  .pq-titlerow{display:flex;align-items:center;gap:8px}
+  .pq-doc{font-size:17px;color:#1f1f1f;padding:2px 6px;border-radius:4px;border:1px solid transparent;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:42vw}
+  .pq-chip{flex:none;display:inline-flex;color:#444746}
+  .pq-menu{display:flex;flex-wrap:wrap;gap:1px;margin:2px 0 0 -6px}
+  .pq-menu span{padding:3px 7px;border-radius:5px;font-size:13px;color:#444746;white-space:nowrap}
+  .pq-right{flex:none;display:flex;align-items:center;gap:11px;margin-left:auto;padding-top:2px}
+  .pq-share{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 15px;border-radius:999px;
+    background:#c2e7ff;color:#001d35;font-size:13.5px;font-weight:600;white-space:nowrap}
+  /* The way back. An emergency screen that traps the user is a bug, not a
+     safety feature, so this is always rendered, always focusable and never
+     underneath anything. It no longer SHOUTS, though: the old build put a pill
+     reading "Return to ZoFHub" in the app bar, which told anyone glancing at
+     the screen exactly what the screen was hiding. It now sits where an
+     account button sits, carries the real wording as its tooltip and its
+     screen-reader label, and takes focus the moment the cover appears — so the
+     focus ring shows the user where it is. It is one of three ways out,
+     alongside Esc and pressing the hotkey again. */
+  .pq-back{flex:none;display:grid;place-items:center;width:32px;height:32px;padding:0;
+    border:0;border-radius:50%;background:#5f6368;color:#fff;cursor:pointer}
+  .pq-back:hover{background:#3c4043;box-shadow:0 1px 3px rgba(60,64,67,.45)}
+  .pq-back:focus-visible{outline:2px solid #0b57d0;outline-offset:3px}
+  /* Toolbar. */
+  .pq-toolwrap{flex:none;padding:7px 15px 9px;background:#fff}
+  .pq-tools{display:flex;align-items:center;gap:2px;height:40px;padding:0 10px;
+    border-radius:999px;background:#edf2fa;overflow:hidden}
+  .pq-tb{flex:none;display:grid;place-items:center;width:29px;height:29px;border-radius:50%;
+    font-size:14px;color:#1f1f1f}
+  .pq-sel{flex:none;display:inline-flex;align-items:center;gap:5px;height:29px;padding:0 7px;
+    border-radius:5px;font-size:13px;color:#1f1f1f;white-space:nowrap}
+  .pq-sep{flex:none;width:1px;height:20px;margin:0 5px;background:#c4c7c5}
+  .pq-bold{font-weight:700}
+  .pq-ital{font-style:italic}
+  .pq-und{text-decoration:underline}
+  /* Ruler. Peripheral, but its absence is one of the tells that turns a fake
+     editor back into a web page wearing a toolbar. */
+  .pq-rulerwrap{flex:none;padding:0 15px 4px;background:#fff;border-bottom:1px solid #e1e3e1}
+  .pq-ruler{position:relative;max-width:816px;height:14px;margin:0 auto;background:#fff;
+    background-image:repeating-linear-gradient(to right,#bdc1c6 0 1px,transparent 1px 48px);
+    background-size:100% 4px;background-position:0 100%;background-repeat:no-repeat}
+  .pq-ruler::before,.pq-ruler::after{content:"";position:absolute;top:0;bottom:0;width:90px;background:#dadce0}
+  .pq-ruler::before{left:0}
+  .pq-ruler::after{right:0}
+  /* The page. 816px is US Letter at 96dpi, and 11pt Arial on 1.5 leading is
+     what a word processor actually puts on it — so the block of text is the
+     size and shape the eye expects at a glance. */
+  .pq-page{flex:1;min-height:0;overflow:auto;padding:22px 15px 64px;background:#f9fbfd}
+  .pq-sheet{max-width:816px;min-height:1010px;margin:0 auto;padding:82px 94px;
+    background:#fff;border:1px solid #e1e3e1;box-shadow:0 1px 3px rgba(60,64,67,.14)}
+  .pq-sheet h1{margin:0 0 14px;font:400 20pt/1.3 Arial,Helvetica,sans-serif;color:#1f1f1f}
+  .pq-sheet p{margin:0 0 11pt;font:400 11pt/1.5 Arial,Helvetica,sans-serif;color:#1f1f1f}
+  .pq-sheet ul{margin:0 0 11pt;padding-left:34px}
+  .pq-sheet li{margin:0 0 5pt;font:400 11pt/1.5 Arial,Helvetica,sans-serif;color:#1f1f1f}
+  /* The writer stopped mid-sentence. Nothing else sells "somebody is working
+     in this document" for 1.5px of width. */
+  .pq-caret{display:inline-block;width:1.5px;height:1.05em;margin-left:1px;vertical-align:-.17em;
+    background:#1f1f1f;animation:pqBlink 1.08s steps(1) infinite}
+  @keyframes pqBlink{50%{opacity:0}}
+  @media (prefers-reduced-motion:reduce){.pq-caret{animation:none}}
+  /* On a phone a desktop app bar is itself the giveaway, so the menus, ruler
+     and share pill go, and the sheet becomes the full width of the screen —
+     which is how a document editor looks on a phone. */
+  @media (max-width:760px){
+    .pq-menu,.pq-rulerwrap,.pq-share,.pq-hide-sm{display:none}
+    .pq-doc{max-width:54vw;font-size:15px}
+    .pq-page{padding:0 0 40px;background:#fff}
+    .pq-sheet{min-height:76vh;padding:28px 20px;border:0;box-shadow:none}
+  }
   /* Everything the cover is hiding. Raising the overlay's z-index instead would
      be a race against every future banner, toast and dialog on the site — the
      cookie-consent bar already won that race and stayed on screen through a
@@ -174,7 +284,7 @@ function buildPanel() {
     <select id="panicMode">
       <option value="cloak">Safe tab — open the safe page in a new tab &amp; hide ZoFHub here (best)</option>
       <option value="redirect">Redirect — leave this tab for the safe page</option>
-      <option value="screen">Cover screen — hide ZoFHub behind a blank document</option>
+      <option value="screen">Cover screen — hide ZoFHub behind a document page</option>
     </select>
 
     <label>Safe destination</label>
@@ -228,7 +338,7 @@ function buildPanel() {
     const hint = $('#panicNowHint', panelEl);
     if (hint) hint.textContent = m === 'cloak'
       ? 'Opens the safe page in a new tab (needs pop-ups allowed) and hides ZoFHub here. Press Esc to come back.'
-      : m === 'screen' ? 'Instantly covers ZoFHub with a blank document and mutes any game. Your URL stays the same; press Esc or Return to come back.'
+      : m === 'screen' ? 'Instantly covers ZoFHub with a document page and mutes any game. Your URL stays the same; press Esc to come back.'
       : 'Replaces this tab with the safe page.';
   }
 
@@ -286,24 +396,68 @@ function ensureOverlay() {
     class: 'panic-overlay', id: 'panicOverlay', hidden: true,
     role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Private mode',
   });
-  overlayEl.innerHTML =
-    '<div class="pq-bar">' +
-      '<span class="pq-doc" id="pqDocName">Untitled document</span>' +
-      '<button type="button" class="pq-back" id="pqBack">' +
-        '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" ' +
-        'stroke-width="2.4" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-1"/></svg>' +
-        'Return to ZoFHub</button>' +
-    '</div>' +
-    '<div class="pq-tools"><span>File</span><span>Edit</span><span>View</span><span>Insert</span><span>Format</span></div>' +
-    '<div class="pq-page"><div class="pq-sheet">' +
-      '<h1>Notes</h1>' +
-      '<p>Reading response — draft.</p>' +
-      '<div class="pq-line" style="width:96%"></div><div class="pq-line" style="width:88%"></div>' +
-      '<div class="pq-line" style="width:92%"></div><div class="pq-line" style="width:64%"></div>' +
-      '<p>&nbsp;</p>' +
-      '<div class="pq-line" style="width:90%"></div><div class="pq-line" style="width:85%"></div>' +
-      '<div class="pq-line" style="width:47%"></div>' +
-    '</div></div>';
+  // The fake chrome and the fake document are aria-hidden: a screen-reader user
+  // gains nothing from having an invented toolbar and an invented essay read to
+  // them, and needs only the one real control. The exit button is therefore NOT
+  // inside an aria-hidden container — putting it there would hide the only way
+  // out from the only users who cannot see where it is.
+  overlayEl.innerHTML = `
+    <div class="pq-app">
+      <span class="pq-ic" aria-hidden="true">${pqSvg(ICON.doc, 20)}</span>
+      <span class="pq-id" aria-hidden="true">
+        <span class="pq-titlerow">
+          <span class="pq-doc" id="pqDocName">${COVER.docName}</span>
+          <span class="pq-chip">${pqSvg(ICON.star, 17)}</span>
+          <span class="pq-chip">${pqSvg(ICON.folder, 17)}</span>
+          <span class="pq-chip">${pqSvg(ICON.cloud, 17)}</span>
+        </span>
+        <span class="pq-menu"><span>File</span><span>Edit</span><span>View</span><span>Insert</span><span>Format</span><span>Tools</span><span>Extensions</span><span>Help</span></span>
+      </span>
+      <span class="pq-right">
+        <span class="pq-share" aria-hidden="true">${pqSvg(ICON.lock, 15)}Share</span>
+        <button type="button" class="pq-back" id="pqBack" title="Return to ZoFHub" aria-label="Return to ZoFHub">${pqSvg(ICON.person, 18)}</button>
+      </span>
+    </div>
+    <div class="pq-toolwrap" aria-hidden="true">
+      <div class="pq-tools">
+        <span class="pq-tb">${pqSvg(ICON.undo, 17)}</span>
+        <span class="pq-tb">${pqSvg(ICON.redo, 17)}</span>
+        <span class="pq-tb">${pqSvg(ICON.print, 17)}</span>
+        <span class="pq-tb">${pqSvg(ICON.spell, 17)}</span>
+        <span class="pq-sep"></span>
+        <span class="pq-sel">100%${pqSvg(ICON.caret, 13)}</span>
+        <span class="pq-sep"></span>
+        <span class="pq-sel pq-hide-sm">Normal text${pqSvg(ICON.caret, 13)}</span>
+        <span class="pq-sep pq-hide-sm"></span>
+        <span class="pq-sel pq-hide-sm">Arial${pqSvg(ICON.caret, 13)}</span>
+        <span class="pq-sep"></span>
+        <span class="pq-sel">11${pqSvg(ICON.caret, 13)}</span>
+        <span class="pq-sep"></span>
+        <span class="pq-tb pq-bold">B</span>
+        <span class="pq-tb pq-ital">I</span>
+        <span class="pq-tb pq-und">U</span>
+        <span class="pq-sep pq-hide-sm"></span>
+        <span class="pq-tb pq-hide-sm">${pqSvg(ICON.align, 17)}</span>
+        <span class="pq-tb pq-hide-sm">${pqSvg(ICON.list, 17)}</span>
+      </div>
+    </div>
+    <div class="pq-rulerwrap" aria-hidden="true"><div class="pq-ruler"></div></div>
+    <div class="pq-page" aria-hidden="true">
+      <div class="pq-sheet">
+        <h1>${COVER.docName}</h1>
+        <p>The chapter states its argument early and then spends most of its
+          length defending it against the obvious objection. The second half is
+          the stronger half — it stops leaning on the examples from the
+          introduction and works through the reasoning a step at a time.</p>
+        <p>Three things worth raising in the discussion on Thursday:</p>
+        <ul>
+          <li>The distinction drawn on page 112 is doing more work than the author admits.</li>
+          <li>The second case study seems to cut against the claim made at the start of the chapter.</li>
+          <li>Nothing here explains what happens when both conditions fail at once.</li>
+        </ul>
+        <p>Need to reread the last few pages before writing the conclusion<span class="pq-caret"></span></p>
+      </div>
+    </div>`;
   document.body.appendChild(overlayEl);
   overlayEl.querySelector('#pqBack').addEventListener('click', unpanic);
   return overlayEl;
@@ -337,15 +491,22 @@ function restoreMedia() {
   }
 }
 
+// Dress the TAB to match the screen. The tab strip and the cover have to agree:
+// a word processor on screen sitting in a tab titled "Google", badged with a
+// search engine's favicon, is a worse disguise than no disguise at all.
 function disguise() {
-  const cfg = store.panic.get();
-  if (!cfg.disguise) return;
-  const matched = PRESETS.find(p => p.value === cfg.url);
-  document.title = matched ? matched.title : 'Untitled';
+  if (!store.panic.get().disguise) return;
+  document.title = COVER.docName;
   const fav = document.querySelector('link[rel*="icon"]') || el('link', { rel: 'icon' });
-  if (realIcon === null) realIcon = fav.getAttribute('href') || '';
-  if (matched) { fav.href = matched.icon; fav.type = 'image/x-icon'; }
-  else { fav.href = ''; }
+  // The TYPE is remembered as well as the href. The old build set type to
+  // image/x-icon and restored only the href, so coming back out of a panic left
+  // ZoFHub's real PNG favicon declared as an .ico.
+  if (realIcon === null) {
+    realIcon = fav.getAttribute('href') || '';
+    realIconType = fav.getAttribute('type') || '';
+  }
+  fav.setAttribute('type', 'image/svg+xml');
+  fav.setAttribute('href', COVER.icon);
   if (!fav.parentNode) document.head.appendChild(fav);
 }
 
@@ -353,7 +514,7 @@ function disguise() {
 export const isPanicked = () => !!overlayEl && !overlayEl.hidden;
 
 // Remembered so the way back restores the real tab identity, not a guess.
-let realTitle = null, realIcon = null;
+let realTitle = null, realIcon = null, realIconType = null;
 // Siblings hidden while the cover is up, with the inline value they had before,
 // so restoring puts each one back exactly as it was rather than blanking it.
 const concealed = [];
@@ -375,17 +536,14 @@ export function panic() {
 // Cover ZoFHub in THIS tab with a locally-rendered blank document. No iframe and
 // no network, so it paints instantly and can't be blocked by frame headers.
 function coverScreen() {
-  const cfg = store.panic.get();
   if (isPanicked()) return;
   hidePanel();
   if (realTitle === null) realTitle = document.title;
   disguise();
 
+  // Nothing to fill in: the document's name belongs to the COVER, not to
+  // whichever safe destination happens to be configured.
   const ov = ensureOverlay();
-  const matched = PRESETS.find(p => p.value === cfg.url);
-  const name = ov.querySelector('#pqDocName');
-  if (name) name.textContent = (cfg.disguise !== false && matched) ? matched.title : 'Untitled document';
-
   silenceMedia();
   // Flag on <html> so any page's own CSS can react, and so tests have one
   // authoritative thing to assert on instead of poking at an element.
@@ -421,8 +579,12 @@ export function unpanic() {
   if (realTitle !== null) { document.title = realTitle; realTitle = null; }
   if (realIcon !== null) {
     const fav = document.querySelector('link[rel*="icon"]');
-    if (fav) fav.href = realIcon;
-    realIcon = null;
+    if (fav) {
+      fav.setAttribute('href', realIcon);
+      if (realIconType) fav.setAttribute('type', realIconType);
+      else fav.removeAttribute('type');
+    }
+    realIcon = null; realIconType = null;
   }
   document.getElementById('panicBtn')?.focus();
 }
